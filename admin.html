@@ -970,7 +970,7 @@ function mergeEntry(id, name, reason, source){
   if(!e.history) e.history = [];
   if(!e.platform || e.platform==="unknown") e.platform = plat;
   if(name && !e.name) e.name = name;
-  if(reason) e.reasons.push(reason + (source?("（来自 "+source+"）"):""));
+  if(reason) e.reasons.push(reason + (source?("（来自 "+source+")"):""));
   e.reason = e.reasons.join("；");
   e.history.push({t: new Date().toISOString(), by: githubUser||steamId||"admin", act:"add", note: reason});
 }
