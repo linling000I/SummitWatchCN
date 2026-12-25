@@ -621,7 +621,7 @@ async function runAutoAdopt(){
       if(reporter && reporter === id) return; // 不允许自举报刷封禁
       mergeEntryAuto(id, String(it["被举报人名称"] || "").trim(), reason, reporter, String(it["投稿人名称"] || "").trim(), it.at || "");
       it.status = "approved";
-      it.adminReply = "已自动采纳（关键词命中）";
+      it.adminReply = "已采纳";
       it.operator = "自动采纳";
       it.opAt = nowIso;
       touched = true; changedBlack = true; nReport++;
@@ -724,6 +724,13 @@ function hideMine(at){
   renderMyItems();
 }
 
+function displayAdminReply(it){
+  if(!it) return "";
+  const st = it.status || "pending";
+  if(it.kind === "submit" && st === "approved") return "已采纳";
+  return it.adminReply || "";
+}
+
 function renderMyItems(){
   const box = document.getElementById("myItems");
   if(!steamId){ box.textContent = "登录 Steam 后显示"; return; }
@@ -741,10 +748,11 @@ function renderMyItems(){
     const st = it.status || "pending";
     const title = it.kind==="submit" ? "举报: " + (it["被举报人名称"]||it["被举报人SteamID64"]) : "申诉";
     const reasonText = it.kind==="submit" ? it["理由"] : it["申诉理由"];
+    const adminReplyText = displayAdminReply(it);
     d.innerHTML = `<div class="row"><b>${esc(title)}</b> ${statusTag(st)}<span class="mut right">${esc(it.at||"")}</span></div>
       <div style="white-space:pre-wrap;margin:6px 0">${esc(reasonText||"")}</div>
       ${(it.followups||[]).map(f=>`<div class="reason mut">我补充 ${esc(f.at)}: ${esc(f.note)}</div>`).join("")}
-      ${it.adminReply ? `<div class="reason" style="border-color:var(--bad);color:var(--bad)">管理员回复: ${esc(it.adminReply)}</div>` : ""}
+      ${adminReplyText ? `<div class="reason" style="border-color:var(--bad);color:var(--bad)">管理员回复: ${esc(adminReplyText)}</div>` : ""}
       <div class="row" style="margin-top:6px">
         <input id="fu${idx}" placeholder="补充材料/说明" style="flex:1;min-width:200px">
         <button class="primary" onclick="submitFollowup(${idx}, '${it.kind}')">补充并重新提交</button>
@@ -931,10 +939,11 @@ function renderHistory(){
     }
     const d = document.createElement("div");
     d.className = "item";
+    const adminReplyText = displayAdminReply(it);
     d.innerHTML = `<div class="row"><b>${esc(title)}</b> ${statusTag(st)}<span class="mut right">${esc(it.at||"")}</span></div>
       <div class="mut" style="margin:4px 0">${peopleLine}</div>
       <div style="white-space:pre-wrap;margin:6px 0">${esc(reasonText||"")}</div>
-      ${it.adminReply ? `<div class="reason mut">管理员回复: ${esc(it.adminReply)}${it.operator?("（操作人: "+esc(it.operator)+"）"):""}${it.opAt?(" · "+esc(it.opAt)):""}</div>` : ""}
+      ${adminReplyText ? `<div class="reason mut">管理员回复: ${esc(adminReplyText)}${it.operator?("（操作人: "+esc(it.operator)+"）"):""}${it.opAt?(" · "+esc(it.opAt)):""}</div>` : ""}
       ${isAuthed() && githubToken ? `<div class="row" style="margin-top:6px">
         <button class="danger" onclick="deleteHistory(${i})">删除该记录</button>
       </div>` : ""}`;
