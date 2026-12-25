@@ -43,6 +43,10 @@
   .modal{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;width:560px;max-width:94vw;max-height:82vh;overflow:auto;box-shadow:0 8px 30px rgba(0,0,0,.5)}
   .modal textarea{width:100%;min-height:46px;resize:vertical}
   .reason-edit-row{display:flex;gap:8px;align-items:flex-start;margin-top:8px}
+  .opcol{display:none}
+  .setting-row{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-top:8px}
+  .setting-row label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none}
+  input[type=checkbox]{min-width:0;width:16px;height:16px;padding:0;accent-color:var(--acc)}
 </style>
 </head>
 <body>
@@ -166,6 +170,21 @@ api.GetProperty("HasPeakSentinel").GetValue(null);          // 是否检测到 P
     <div id="historyList" class="mut" style="margin-top:8px">加载中…</div>
   </div>
 
+  <div class="card" id="autoSettingsCard" style="display:none">
+    <div class="row"><b>⚙️ 自动采纳与邮件通知</b><span class="mut right" id="autoRunState"></span></div>
+    <div class="mut" style="margin-top:6px">仅管理员可见。自动采纳在管理员页面打开期间每 20 秒检查一次待处理队列并自动处理；关闭页面后不会后台运行。</div>
+    <div class="setting-row">
+      <label><input type="checkbox" id="setAutoReports" onchange="toggleAutoSetting('autoApproveReports', this.checked)"> 自动采纳举报投稿（直接加入封禁名单）</label>
+      <label><input type="checkbox" id="setAutoAppeals" onchange="toggleAutoSetting('autoApproveAppeals', this.checked)"> 自动通过申诉（自动解除封禁，慎用）</label>
+    </div>
+    <div class="mut" style="margin-top:6px">⚠ 自动采纳会跳过人工审核；举报页面是公开的，请仅在信任来源时开启。</div>
+    <div class="row" style="margin-top:10px">
+      <span class="mut">新举报/申诉投稿邮件通知：<code id="notifyEmailLabel">2531243858@qq.com</code></span>
+      <button onclick="sendTestMail()" style="margin-left:auto">📧 发送测试邮件</button>
+      <span class="mut" id="mailState"></span>
+    </div>
+  </div>
+
   <div class="card" id="adminsCard" style="display:none">
     <b>管理员（admins，SteamID64）</b>
     <div class="mut" id="adminsHint">仅主管理员（GitHub 登录）可增删管理员</div>
@@ -267,8 +286,12 @@ function applyLang(){
 setLang(detectLang());
 
 const API = "https://api.summitwatchcn.icu";
-const WEB3FORMS_KEY = "9d692dbe-d2ee-423a-ae0b-c5f391895955";
 const WORKER = API + "/queue";
+const NOTIFY_EMAIL = "2531243858@qq.com";
+const NOTIFY_ENDPOINT = "https://formsubmit.co/ajax/" + NOTIFY_EMAIL;
+const ADMIN_SETTINGS_KEY = "__settings__";
+const AUTO_APPROVE_INTERVAL_MS = 20000;
+const ADMIN_PAGE_URL = "https://linling000i.github.io/SummitWatchCN/admin.html";
 
 let data = {admins:[], entries:[], pardons:[]};
 let kvQueue = [];
@@ -350,8 +373,11 @@ function applyAdminVisibility(){
   document.getElementById("appealsCard").style.display = ok ? "block" : "none";
   document.getElementById("historyCard").style.display = ok ? "block" : "none";
   document.getElementById("adminsCard").style.display = ok ? "block" : "none";
+  const asc = document.getElementById("autoSettingsCard");
+  if(asc) asc.style.display = ok ? "block" : "none";
   document.getElementById("addRow").style.display = ok ? "flex" : "none";
-  document.querySelectorAll("th.opcol, td.opcol").forEach(td=>td.style.display = ok ? "" : "none");
+  // 操作列（编辑理由/限时赦免/删除/编辑观察区等）只在管理员界面显示
+  document.querySelectorAll("th.opcol, td.opcol").forEach(td=>td.style.display = ok ? "table-cell" : "none");
 }
 
 async function kvGet(){
@@ -373,14 +399,82 @@ async function kvSet(arr){
     throw new Error(r.status);
   }
 }
+function buildNotifyText(item){
+  const isA = item.kind === "appeal";
+  const lines = [];
+  lines.push("类型: " + (isA ? "误封申诉" : "举报投稿"));
+  lines.push("时间: " + (item.at || new Date().toISOString()));
+  if(isA){
+    lines.push("申诉人: " + (item["申诉人名称"]||"(未填)") + " / " + (item["申诉人SteamID64"]||"(未记录)"));
+    lines.push("申诉理由: " + (item["申诉理由"]||""));
+  } else {
+    lines.push("被举报人: " + (item["被举报人名称"]||"(未填)") + " / " + (item["被举报人SteamID64"]||"(未记录)"));
+    lines.push("投稿人: " + (item["投稿人名称"]||"(未填)") + " / " + (item["投稿人SteamID64"]||"(未记录)"));
+    lines.push("举报理由: " + (item["理由"]||""));
+  }
+  lines.push("管理台: " + ADMIN_PAGE_URL);
+  return lines.join("\n");
+}
+
+async function notifyByEmail(item){
+  try{
+    const isA = item.kind === "appeal";
+    const fd = new FormData();
+    fd.append("_subject", "[网络黑名单] " + (isA ? "新申诉" : "新举报") + " - " + ((isA ? item["申诉人名称"] : item["被举报人名称"]) || "未知玩家"));
+    fd.append("_template", "table");
+    fd.append("_captcha", "false");
+    fd.append("类型", isA ? "误封申诉" : "举报投稿");
+    fd.append("时间", item.at || new Date().toISOString());
+    if(isA){
+      fd.append("申诉人", (item["申诉人名称"]||"(未填)") + " / " + (item["申诉人SteamID64"]||"(未记录)"));
+      fd.append("申诉理由", item["申诉理由"] || "");
+    } else {
+      fd.append("被举报人", (item["被举报人名称"]||"(未填)") + " / " + (item["被举报人SteamID64"]||"(未记录)"));
+      fd.append("投稿人", (item["投稿人名称"]||"(未填)") + " / " + (item["投稿人SteamID64"]||"(未记录)"));
+      fd.append("举报理由", item["理由"] || "");
+    }
+    fd.append("管理台", ADMIN_PAGE_URL);
+    fd.append("message", buildNotifyText(item));
+    const r = await fetch(NOTIFY_ENDPOINT, { method: "POST", body: fd });
+    const text = await r.text();
+    return { ok: r.ok && /"success"\s*:\s*"?true"?/i.test(text), status: r.status, text };
+  }catch(e){
+    return { ok:false, status:0, text:String((e && e.message) || e) };
+  }
+}
+
+async function sendTestMail(){
+  if(!isAuthed()){ alert("需要管理员权限"); return; }
+  const state = document.getElementById("mailState");
+  state.textContent = "发送中…";
+  const res = await notifyByEmail({
+    kind:"submit", at:new Date().toISOString(),
+    "被举报人SteamID64":"00000000000000000", "被举报人名称":"(邮件通道测试)",
+    "投稿人SteamID64": steamId || "admin", "投稿人名称": myName || "管理员",
+    "理由":"这是一封测试邮件，用于确认投稿通知已接入邮箱。"
+  });
+  if(res.ok){
+    state.textContent = "测试邮件已发送 ✓";
+  } else if(/activation|activat/i.test(res.text)){
+    state.textContent = "尚未激活：请到邮箱点击 FormSubmit 激活链接后再试";
+    alert("邮件通道尚未激活：请到 " + NOTIFY_EMAIL + " 查收 FormSubmit 发来的激活邮件并点击 Activate Form，然后再点一次「发送测试邮件」。");
+  } else {
+    state.textContent = "发送失败（" + res.status + "）：" + String(res.text||"").slice(0,60);
+  }
+}
+
 async function postForm(payload, kind){
+  const item = Object.assign({kind, at:new Date().toISOString()}, payload);
   try{
     const r = await fetch(WORKER, {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify(Object.assign({kind, at:new Date().toISOString()}, payload))});
+      body: JSON.stringify(item)});
     if(!r.ok) throw new Error(r.status);
     await loadQueue();
+    // 邮件通知不阻塞投稿；失败不影响提交结果
+    notifyByEmail(item).catch(()=>{});
   }catch(e){ alert("服务器连接失败，请稍后再试"); return; }
   alert("提交成功！管理员会尽快处理。");
+  if(isAuthed()) { runAutoAdopt().catch(()=>{}); }
 }
 function openSubmit(){
   if(!steamId){ alert("请先点右上角「用 Steam 识别身份」"); return; }
@@ -405,6 +499,172 @@ function openAppeal(){
   }, "appeal");
 }
 
+function isValidPlayerId(id){
+  if(!id) return false;
+  id = String(id).trim();
+  return /^\d{17}$/.test(id) || /^[a-z][a-z0-9_]+:[^\s]+$/i.test(id);
+}
+
+function defaultAdminSettings(){ return { autoApproveReports:false, autoApproveAppeals:false }; }
+
+function getAdminSettings(){
+  let s = null;
+  try{
+    if(data && data.adminNames && typeof data.adminNames[ADMIN_SETTINGS_KEY] === "object" && data.adminNames[ADMIN_SETTINGS_KEY] !== null){
+      s = data.adminNames[ADMIN_SETTINGS_KEY];
+    }
+  }catch(e){}
+  if(!s){
+    try{ s = JSON.parse(localStorage.getItem("swcn_admin_settings") || "null"); }catch(e){}
+  }
+  const out = defaultAdminSettings();
+  if(s && typeof s === "object"){
+    out.autoApproveReports = s.autoApproveReports === true;
+    out.autoApproveAppeals = s.autoApproveAppeals === true;
+  }
+  return out;
+}
+
+let autoRunText = "";
+
+function renderAutoSettings(){
+  const st = getAdminSettings();
+  const r = document.getElementById("setAutoReports");
+  const a = document.getElementById("setAutoAppeals");
+  if(r) r.checked = st.autoApproveReports;
+  if(a) a.checked = st.autoApproveAppeals;
+  const lbl = document.getElementById("notifyEmailLabel");
+  if(lbl) lbl.textContent = NOTIFY_EMAIL;
+  const state = document.getElementById("autoRunState");
+  if(state){
+    if(autoRunText) state.textContent = autoRunText;
+    else state.textContent = (st.autoApproveReports || st.autoApproveAppeals) ? "自动采纳：已开启" : "自动采纳：已关闭";
+  }
+}
+
+async function toggleAutoSetting(key, val){
+  if(!isAuthed()){ alert("需要管理员权限"); renderAutoSettings(); return; }
+  if(key !== "autoApproveReports" && key !== "autoApproveAppeals") return;
+  if(val && key === "autoApproveReports" && !confirm("开启「自动采纳举报投稿」后，任何人提交的举报都会直接加入封禁名单，跳过人工审核。确定开启？")){ renderAutoSettings(); return; }
+  if(val && key === "autoApproveAppeals" && !confirm("开启「自动通过申诉」后，待处理申诉会自动解封对应玩家，确定开启？")){ renderAutoSettings(); return; }
+  const cur = getAdminSettings();
+  cur[key] = !!val;
+  if(!data.adminNames || typeof data.adminNames !== "object") data.adminNames = {};
+  data.adminNames[ADMIN_SETTINGS_KEY] = {
+    autoApproveReports: cur.autoApproveReports,
+    autoApproveAppeals: cur.autoApproveAppeals,
+    updatedBy: operatorLabel(),
+    updatedAt: new Date().toISOString()
+  };
+  try{ localStorage.setItem("swcn_admin_settings", JSON.stringify(cur)); }catch(e){}
+  autoRunText = val ? "已开启，正在同步并检查队列…" : "已关闭，正在同步…";
+  renderAutoSettings();
+  const ok = await saveData();
+  if(!ok){
+    autoRunText = "设置已在本机生效，但同步到服务器失败，请稍后重试";
+    renderAutoSettings();
+    return;
+  }
+  autoRunText = val ? "已开启 ✓" : "已关闭 ✓";
+  renderAutoSettings();
+  if(val) await runAutoAdopt();
+}
+
+function mergeEntryAuto(id, name, reason, submitterId, submitterName, submittedAt){
+  let e = data.entries.find(x=>x.id===id);
+  const plat = detectPlatform(id);
+  if(!e){
+    e = {id, name: name||"", platform: plat, reasons:[], added: new Date().toISOString().slice(0,10), history:[]};
+    data.entries.push(e);
+  }
+  if(!e.reasons) e.reasons = [];
+  if(!e.history) e.history = [];
+  if(!e.platform || e.platform === "unknown") e.platform = plat;
+  if(name && !e.name) e.name = name;
+  const fullReason = reason + "（来自 玩家举报)";
+  let added = false;
+  if(!e.reasons.includes(fullReason)){ e.reasons.push(fullReason); added = true; }
+  e.reason = e.reasons.join("；");
+  const who = (submitterName ? submitterName + " " : "") + (submitterId ? "(" + submitterId + ")" : "");
+  e.history.push({
+    t: new Date().toISOString(),
+    by: "自动采纳",
+    act: "auto-add",
+    note: (added ? "" : "重复理由已合并；") + reason + (who ? "；投稿人: " + who : "") + (submittedAt ? "；投稿时间: " + submittedAt : "")
+  });
+}
+
+let autoAdoptBusy = false;
+
+async function runAutoAdopt(){
+  if(!isAuthed()) return false;
+  const st = getAdminSettings();
+  if(!st.autoApproveReports && !st.autoApproveAppeals) return false;
+  if(autoAdoptBusy) return false;
+  if(typeof editingEntryId !== "undefined" && editingEntryId) return false;
+  autoAdoptBusy = true;
+  try{
+    let q;
+    try{ q = await kvGet(); }catch(e){ return false; }
+    if(!Array.isArray(q)) return false;
+    kvQueue = q;
+    let changedBlack = false, touched = false;
+    let nReport = 0, nAppeal = 0;
+    const nowIso = new Date().toISOString();
+    q.forEach(it=>{
+      if(!it || (it.status || "pending") !== "pending") return;
+      if(it.kind === "submit" && st.autoApproveReports){
+        const id = String(it["被举报人SteamID64"] || "").trim();
+        const reason = String(it["理由"] || "").trim();
+        if(!isValidPlayerId(id) || !reason) return;
+        const reporter = String(it["投稿人SteamID64"] || "").trim();
+        if(reporter && reporter === id) return; // 不允许自举报刷封禁
+        mergeEntryAuto(id, String(it["被举报人名称"] || "").trim(), reason, reporter, String(it["投稿人名称"] || "").trim(), it.at || "");
+        it.status = "approved";
+        it.adminReply = "已自动采纳";
+        it.operator = "自动采纳";
+        it.opAt = nowIso;
+        touched = true; changedBlack = true; nReport++;
+      } else if(it.kind === "appeal" && st.autoApproveAppeals){
+        const sid = String(it["申诉人SteamID64"] || "").trim();
+        if(!isValidPlayerId(sid)) return;
+        if(!data.entries.some(x=>x.id === sid)) return; // 没有对应封禁记录则留给人工
+        removeEntryById(sid, "自动采纳申诉", "自动采纳");
+        it.status = "approved";
+        it.adminReply = "申诉已自动通过，已解封";
+        it.operator = "自动采纳";
+        it.opAt = nowIso;
+        touched = true; changedBlack = true; nAppeal++;
+      }
+    });
+    if(!touched){
+      autoRunText = "最近检查 " + new Date().toLocaleTimeString() + "：无待处理项";
+      renderAutoSettings();
+      return false;
+    }
+    if(changedBlack){
+      const ok = await saveData();
+      if(!ok){
+        autoRunText = "自动采纳保存失败，等待下次重试";
+        renderAutoSettings();
+        return false;
+      }
+    }
+    try{ await kvSet(kvQueue); }
+    catch(e){
+      autoRunText = "已写入名单但队列状态更新失败，请刷新页面后核对";
+      renderAutoSettings();
+      return false;
+    }
+    renderQueue(); renderHistory(); renderMyItems();
+    autoRunText = "最近自动采纳 " + (nReport + nAppeal) + " 条（举报 " + nReport + "，申诉 " + nAppeal + "）· " + new Date().toLocaleTimeString();
+    renderAutoSettings();
+    return true;
+  } finally {
+    autoAdoptBusy = false;
+  }
+}
+
 async function loadQueue(){
   try{ kvQueue = await kvGet(); }
   catch(e){
@@ -414,6 +674,11 @@ async function loadQueue(){
   renderQueue();
   renderHistory();
   renderMyItems();
+  renderAutoSettings();
+  if(isAuthed()){
+    const st = getAdminSettings();
+    if(st.autoApproveReports || st.autoApproveAppeals) runAutoAdopt().catch(()=>{});
+  }
 }
 
 function statusTag(st){
@@ -540,17 +805,20 @@ function rejectQueue(i){
   updateQueueItem(i, {status:"rejected", adminReply: reason.trim()});
 }
 function approveAppeal(i){
+  if(!isAuthed()){ alert("需要管理员权限"); return; }
   const it = kvQueue[i];
   removeEntryById(it["申诉人SteamID64"]);
   saveData().then(()=>updateQueueItem(i, {status:"approved", adminReply:"申诉成立，已解封"}));
 }
 function rejectAppeal(i){
+  if(!isAuthed()){ alert("需要管理员权限"); return; }
   const reason = prompt("拒绝理由（必填，会展示给申诉人）：");
   if(reason===null) return;
   if(!reason.trim()){ alert("拒绝必须写明理由"); return; }
   updateQueueItem(i, {status:"rejected", adminReply: reason.trim()});
 }
 function watchAppeal(i){
+  if(!isAuthed()){ alert("需要管理员权限"); return; }
   const days = prompt("观察期天数：", "7");
   if(days===null) return;
   const it = kvQueue[i];
@@ -653,11 +921,29 @@ function renderHistory(){
   el.innerHTML = done.length ? "" : "（无历史记录）";
   done.forEach(({it,i})=>{
     const st = it.status;
-    const title = it.kind==="submit" ? "举报: " + (it["被举报人名称"]||it["被举报人SteamID64"]) : "申诉: " + (it["申诉人SteamID64"]||"");
-    const reasonText = it.kind==="submit" ? it["理由"] : it["申诉理由"];
+    const isA = it.kind === "appeal";
+    const title = isA
+      ? "申诉: " + (it["申诉人名称"]||it["申诉人SteamID64"]||"")
+      : "举报: " + (it["被举报人名称"]||it["被举报人SteamID64"]||"");
+    const reasonText = isA ? it["申诉理由"] : it["理由"];
+    let peopleLine = "";
+    if(isA){
+      peopleLine = "申诉人: <code>" + esc(it["申诉人SteamID64"]||"未记录") + "</code>" +
+        (it["申诉人名称"] ? "（" + esc(it["申诉人名称"]) + "）" : "");
+    } else {
+      const reporterId = it["投稿人SteamID64"] || "";
+      const reporterName = it["投稿人名称"] || "";
+      const reporterText = (reporterId || reporterName)
+        ? "投稿人: <code>" + esc(reporterId) + "</code>" + (reporterName ? "（" + esc(reporterName) + "）" : "")
+        : "投稿人: 未记录";
+      const targetText = "被举报人: <code>" + esc(it["被举报人SteamID64"]||"未记录") + "</code>" +
+        (it["被举报人名称"] ? "（" + esc(it["被举报人名称"]) + "）" : "");
+      peopleLine = reporterText + "　·　" + targetText;
+    }
     const d = document.createElement("div");
     d.className = "item";
     d.innerHTML = `<div class="row"><b>${esc(title)}</b> ${statusTag(st)}<span class="mut right">${esc(it.at||"")}</span></div>
+      <div class="mut" style="margin:4px 0">${peopleLine}</div>
       <div style="white-space:pre-wrap;margin:6px 0">${esc(reasonText||"")}</div>
       ${it.adminReply ? `<div class="reason mut">管理员回复: ${esc(it.adminReply)}${it.operator?("（操作人: "+esc(it.operator)+"）"):""}${it.opAt?(" · "+esc(it.opAt)):""}</div>` : ""}
       ${isAuthed() && githubToken ? `<div class="row" style="margin-top:6px">
@@ -684,7 +970,7 @@ function mergeEntry(id, name, reason, source){
   if(!e.history) e.history = [];
   if(!e.platform || e.platform==="unknown") e.platform = plat;
   if(name && !e.name) e.name = name;
-  if(reason) e.reasons.push(reason + (source?("（来自 "+source+")"):""));
+  if(reason) e.reasons.push(reason + (source?("（来自 "+source+"）"):""));
   e.reason = e.reasons.join("；");
   e.history.push({t: new Date().toISOString(), by: githubUser||steamId||"admin", act:"add", note: reason});
 }
@@ -712,11 +998,12 @@ function platformLabel(p){
     default: return p||"?";
   }
 }
-function removeEntryById(id){
+function removeEntryById(id, note, byOverride){
   const i = data.entries.findIndex(x=>x.id===id);
   if(i>=0){
     const e = data.entries[i];
-    e.history.push({t:new Date().toISOString(), by:githubUser||steamId||"admin", act:"remove", note:"申诉成立"});
+    e.history = e.history || [];
+    e.history.push({t:new Date().toISOString(), by:byOverride||githubUser||steamId||"admin", act:"remove", note:note||"申诉成立"});
     data.entries.splice(i,1);
   }
 }
@@ -798,6 +1085,7 @@ document.getElementById("reasonModal").addEventListener("click", ev=>{
 });
 
 function render(){
+  const authed = isAuthed();
   const eb = document.getElementById("entriesBody");
   eb.innerHTML = "";
   data.entries.forEach((e,i)=>{
@@ -806,16 +1094,16 @@ function render(){
     const reasons = (e.reasons && e.reasons.length) ? e.reasons : (e.reason?[e.reason]:[]);
     const plat = e.platform || detectPlatform(e.id);
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td><span class="tag mut">${esc(platformLabel(plat))}</span></td><td><code>${esc(e.id)}</code></td><td>${esc(e.name||"")}</td>
-      <td>${reasons.map(r=>`<div class="reason">${esc(r)}</div>`).join("")}</td>
-      <td>${esc(e.added||"")}</td>
-      <td>${'<span class="tag bad">已封禁</span>'}</td>
-      <td class="opcol" style="display:none">
+    const opCell = authed ? `<td class="opcol">
         <button onclick="openReasonEditor(${i})">编辑理由</button>
         <button onclick="pardon(${i})">限时赦免</button>
         <button class="danger" onclick="delEntry(${i})">删除</button>
         <details><summary>历史</summary>${(e.history||[]).map(h=>`<div class="mut">${esc(h.t)} · ${esc(h.by)} · ${esc(h.act)} · ${esc(h.note||"")}</div>`).join("")}</details>
-      </td>`;
+      </td>` : "";
+    tr.innerHTML = `<td><span class="tag mut">${esc(platformLabel(plat))}</span></td><td><code>${esc(e.id)}</code></td><td>${esc(e.name||"")}</td>
+      <td>${reasons.map(r=>`<div class="reason">${esc(r)}</div>`).join("")}</td>
+      <td>${esc(e.added||"")}</td>
+      <td>${'<span class="tag bad">已封禁</span>'}</td>${opCell}`;
     eb.appendChild(tr);
   });
   const pb = document.getElementById("pardonsBody");
@@ -824,14 +1112,14 @@ function render(){
     const e = (data.entries||[]).find(x=>x.id===p.id);
     const nm = p.name || (e && e.name) || "";
     const tr = document.createElement("tr");
+    const opCell = authed ? `<td class="opcol"><input type="date" value="${esc(p.until||"")}" id="pd${i}">
+          <button onclick="updatePardon(${i})">保存到期</button>
+          <button onclick="strike(${i})">+1 再犯</button>
+          <button class="danger" onclick="delPardon(${i})">移除</button></td>` : "";
     tr.innerHTML = `<td><code>${esc(p.id)}</code></td>
       <td>${esc(nm)}</td>
       <td>${esc(p.until||"")}</td>
-      <td>${p.strikes||0}</td>
-      <td class="opcol" style="display:none"><input type="date" value="${esc(p.until||"")}" id="pd${i}">
-          <button onclick="updatePardon(${i})">保存到期</button>
-          <button onclick="strike(${i})">+1 再犯</button>
-          <button class="danger" onclick="delPardon(${i})">移除</button></td>`;
+      <td>${p.strikes||0}</td>${opCell}`;
     pb.appendChild(tr);
   });
   const ab = document.getElementById("adminsBody");
@@ -868,6 +1156,7 @@ function render(){
     ab.appendChild(span);
   });
   document.getElementById("addAdminRow").style.display = githubToken ? "flex" : "none";
+  renderAutoSettings();
   applyAdminVisibility();
 }
 
@@ -933,7 +1222,7 @@ function delPardon(i){ if(!confirm("结束该玩家的赦免观察？"))return; 
 function strike(i){ data.pardons[i].strikes = (data.pardons[i].strikes||0)+1; saveData(); }
 
 async function saveData(){
-  if(!isAuthed()){ alert("需要管理员权限"); return; }
+  if(!isAuthed()){ alert("需要管理员权限"); return false; }
   try{
     const body = {entries: data.entries, pardons: data.pardons, adminNames: data.adminNames||{}};
     if(githubToken) body.githubToken = githubToken;
@@ -946,14 +1235,16 @@ async function saveData(){
         adminSecret = "";
         alert("密钥已失效，请重新登录");
         if(steamId && data.admins.includes(steamId)) tryLoginSteam();
-        return;
+        return false;
       }
       throw new Error(r.status);
     }
     render();
     document.getElementById("status").textContent = "已保存 ✓";
+    return true;
   }catch(e){
     document.getElementById("status").textContent = "服务器连接失败，请稍后再试";
+    return false;
   }
 }
 
@@ -1013,6 +1304,19 @@ document.getElementById("btnGh").onclick = async ()=>{
   renderWho();
   load();
 })();
+
+// 自动采纳轮询：仅在管理员已登录且对应开关开启时执行
+setInterval(()=>{
+  if(!isAuthed()) return;
+  const st = getAdminSettings();
+  if(st.autoApproveReports || st.autoApproveAppeals) runAutoAdopt().catch(()=>{});
+}, AUTO_APPROVE_INTERVAL_MS);
+
+document.addEventListener("visibilitychange", ()=>{
+  if(document.hidden || !isAuthed()) return;
+  const st = getAdminSettings();
+  if(st.autoApproveReports || st.autoApproveAppeals) runAutoAdopt().catch(()=>{});
+});
 </script>
 </body>
 </html>
