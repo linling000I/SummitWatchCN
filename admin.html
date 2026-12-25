@@ -172,10 +172,9 @@ api.GetProperty("HasPeakSentinel").GetValue(null);          // 是否检测到 P
 
   <div class="card" id="autoSettingsCard" style="display:none">
     <div class="row"><b>⚙️ 自动采纳与邮件通知</b><span class="mut right" id="autoRunState"></span></div>
-    <div class="mut" style="margin-top:6px">仅管理员可见。自动采纳在管理员页面打开期间每 20 秒检查一次待处理队列并自动处理；关闭页面后不会后台运行。</div>
+    <div class="mut" style="margin-top:6px">仅管理员可见。仅自动采纳举报理由中包含「炸」或「杀」关键词的投稿（不会自动解除封禁）。管理员页面每 60 秒检查一次待处理举报，另有后台定时程序执行自动采纳。</div>
     <div class="setting-row">
-      <label><input type="checkbox" id="setAutoReports" onchange="toggleAutoSetting('autoApproveReports', this.checked)"> 自动采纳举报投稿（直接加入封禁名单）</label>
-      <label><input type="checkbox" id="setAutoAppeals" onchange="toggleAutoSetting('autoApproveAppeals', this.checked)"> 自动通过申诉（自动解除封禁，慎用）</label>
+      <label><input type="checkbox" id="setAutoReports" onchange="toggleAutoSetting('autoApproveReports', this.checked)"> 自动采纳含「炸」或「杀」关键词的举报投稿（直接加入封禁名单）</label>
     </div>
     <div class="mut" style="margin-top:6px">⚠ 自动采纳会跳过人工审核；举报页面是公开的，请仅在信任来源时开启。</div>
     <div class="row" style="margin-top:10px">
@@ -290,7 +289,12 @@ const WORKER = API + "/queue";
 const NOTIFY_EMAIL = "2531243858@qq.com";
 const NOTIFY_ENDPOINT = "https://formsubmit.co/ajax/" + NOTIFY_EMAIL;
 const ADMIN_SETTINGS_KEY = "__settings__";
-const AUTO_APPROVE_INTERVAL_MS = 20000;
+const AUTO_APPROVE_INTERVAL_MS = 60000;
+const AUTO_APPROVE_KEYWORDS = ["炸", "杀"];
+function hasAutoApproveKeyword(text){
+  const s = String(text || "");
+  return AUTO_APPROVE_KEYWORDS.some(k => s.includes(k));
+}
 const ADMIN_PAGE_URL = "https://linling000i.github.io/SummitWatchCN/admin.html";
 
 let data = {admins:[], entries:[], pardons:[]};
@@ -505,7 +509,7 @@ function isValidPlayerId(id){
   return /^\d{17}$/.test(id) || /^[a-z][a-z0-9_]+:[^\s]+$/i.test(id);
 }
 
-function defaultAdminSettings(){ return { autoApproveReports:false, autoApproveAppeals:false }; }
+function defaultAdminSettings(){ return { autoApproveReports:false }; }
 
 function getAdminSettings(){
   let s = null;
@@ -520,7 +524,6 @@ function getAdminSettings(){
   const out = defaultAdminSettings();
   if(s && typeof s === "object"){
     out.autoApproveReports = s.autoApproveReports === true;
-    out.autoApproveAppeals = s.autoApproveAppeals === true;
   }
   return out;
 }
@@ -530,29 +533,24 @@ let autoRunText = "";
 function renderAutoSettings(){
   const st = getAdminSettings();
   const r = document.getElementById("setAutoReports");
-  const a = document.getElementById("setAutoAppeals");
   if(r) r.checked = st.autoApproveReports;
-  if(a) a.checked = st.autoApproveAppeals;
   const lbl = document.getElementById("notifyEmailLabel");
   if(lbl) lbl.textContent = NOTIFY_EMAIL;
   const state = document.getElementById("autoRunState");
   if(state){
     if(autoRunText) state.textContent = autoRunText;
-    else state.textContent = (st.autoApproveReports || st.autoApproveAppeals) ? "自动采纳：已开启" : "自动采纳：已关闭";
+    else state.textContent = st.autoApproveReports ? "自动采纳：已开启（仅限「炸」「杀」关键词）" : "自动采纳：已关闭";
   }
 }
 
 async function toggleAutoSetting(key, val){
   if(!isAuthed()){ alert("需要管理员权限"); renderAutoSettings(); return; }
-  if(key !== "autoApproveReports" && key !== "autoApproveAppeals") return;
-  if(val && key === "autoApproveReports" && !confirm("开启「自动采纳举报投稿」后，任何人提交的举报都会直接加入封禁名单，跳过人工审核。确定开启？")){ renderAutoSettings(); return; }
-  if(val && key === "autoApproveAppeals" && !confirm("开启「自动通过申诉」后，待处理申诉会自动解封对应玩家，确定开启？")){ renderAutoSettings(); return; }
-  const cur = getAdminSettings();
-  cur[key] = !!val;
+  if(key !== "autoApproveReports") return;
+  if(val && !confirm("开启「自动采纳举报投稿」后，仅理由中包含「炸」或「杀」关键词的举报会直接加入封禁名单，跳过人工审核。确定开启？")){ renderAutoSettings(); return; }
+  const cur = { autoApproveReports: !!val };
   if(!data.adminNames || typeof data.adminNames !== "object") data.adminNames = {};
   data.adminNames[ADMIN_SETTINGS_KEY] = {
     autoApproveReports: cur.autoApproveReports,
-    autoApproveAppeals: cur.autoApproveAppeals,
     updatedBy: operatorLabel(),
     updatedAt: new Date().toISOString()
   };
@@ -599,7 +597,7 @@ let autoAdoptBusy = false;
 async function runAutoAdopt(){
   if(!isAuthed()) return false;
   const st = getAdminSettings();
-  if(!st.autoApproveReports && !st.autoApproveAppeals) return false;
+  if(!st.autoApproveReports) return false;
   if(autoAdoptBusy) return false;
   if(typeof editingEntryId !== "undefined" && editingEntryId) return false;
   autoAdoptBusy = true;
@@ -609,36 +607,27 @@ async function runAutoAdopt(){
     if(!Array.isArray(q)) return false;
     kvQueue = q;
     let changedBlack = false, touched = false;
-    let nReport = 0, nAppeal = 0;
+    let nReport = 0;
     const nowIso = new Date().toISOString();
     q.forEach(it=>{
       if(!it || (it.status || "pending") !== "pending") return;
-      if(it.kind === "submit" && st.autoApproveReports){
-        const id = String(it["被举报人SteamID64"] || "").trim();
-        const reason = String(it["理由"] || "").trim();
-        if(!isValidPlayerId(id) || !reason) return;
-        const reporter = String(it["投稿人SteamID64"] || "").trim();
-        if(reporter && reporter === id) return; // 不允许自举报刷封禁
-        mergeEntryAuto(id, String(it["被举报人名称"] || "").trim(), reason, reporter, String(it["投稿人名称"] || "").trim(), it.at || "");
-        it.status = "approved";
-        it.adminReply = "已自动采纳";
-        it.operator = "自动采纳";
-        it.opAt = nowIso;
-        touched = true; changedBlack = true; nReport++;
-      } else if(it.kind === "appeal" && st.autoApproveAppeals){
-        const sid = String(it["申诉人SteamID64"] || "").trim();
-        if(!isValidPlayerId(sid)) return;
-        if(!data.entries.some(x=>x.id === sid)) return; // 没有对应封禁记录则留给人工
-        removeEntryById(sid, "自动采纳申诉", "自动采纳");
-        it.status = "approved";
-        it.adminReply = "申诉已自动通过，已解封";
-        it.operator = "自动采纳";
-        it.opAt = nowIso;
-        touched = true; changedBlack = true; nAppeal++;
-      }
+      if(it.kind !== "submit") return;
+      const reason = String(it["理由"] || "").trim();
+      // 仅自动采纳包含「炸」或「杀」关键词的举报；申诉不自动处理
+      if(!hasAutoApproveKeyword(reason)) return;
+      const id = String(it["被举报人SteamID64"] || "").trim();
+      if(!isValidPlayerId(id)) return;
+      const reporter = String(it["投稿人SteamID64"] || "").trim();
+      if(reporter && reporter === id) return; // 不允许自举报刷封禁
+      mergeEntryAuto(id, String(it["被举报人名称"] || "").trim(), reason, reporter, String(it["投稿人名称"] || "").trim(), it.at || "");
+      it.status = "approved";
+      it.adminReply = "已自动采纳（关键词命中）";
+      it.operator = "自动采纳";
+      it.opAt = nowIso;
+      touched = true; changedBlack = true; nReport++;
     });
     if(!touched){
-      autoRunText = "最近检查 " + new Date().toLocaleTimeString() + "：无待处理项";
+      autoRunText = "最近检查 " + new Date().toLocaleTimeString() + "：无命中「炸/杀」的待处理举报";
       renderAutoSettings();
       return false;
     }
@@ -657,7 +646,7 @@ async function runAutoAdopt(){
       return false;
     }
     renderQueue(); renderHistory(); renderMyItems();
-    autoRunText = "最近自动采纳 " + (nReport + nAppeal) + " 条（举报 " + nReport + "，申诉 " + nAppeal + "）· " + new Date().toLocaleTimeString();
+    autoRunText = "最近自动采纳举报 " + nReport + " 条 · " + new Date().toLocaleTimeString();
     renderAutoSettings();
     return true;
   } finally {
@@ -677,7 +666,7 @@ async function loadQueue(){
   renderAutoSettings();
   if(isAuthed()){
     const st = getAdminSettings();
-    if(st.autoApproveReports || st.autoApproveAppeals) runAutoAdopt().catch(()=>{});
+    if(st.autoApproveReports) runAutoAdopt().catch(()=>{});
   }
 }
 
@@ -1309,13 +1298,13 @@ document.getElementById("btnGh").onclick = async ()=>{
 setInterval(()=>{
   if(!isAuthed()) return;
   const st = getAdminSettings();
-  if(st.autoApproveReports || st.autoApproveAppeals) runAutoAdopt().catch(()=>{});
+  if(st.autoApproveReports) runAutoAdopt().catch(()=>{});
 }, AUTO_APPROVE_INTERVAL_MS);
 
 document.addEventListener("visibilitychange", ()=>{
   if(document.hidden || !isAuthed()) return;
   const st = getAdminSettings();
-  if(st.autoApproveReports || st.autoApproveAppeals) runAutoAdopt().catch(()=>{});
+  if(st.autoApproveReports) runAutoAdopt().catch(()=>{});
 });
 </script>
 </body>
