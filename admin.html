@@ -38,6 +38,11 @@
   .item{border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:8px}
   .intro p{line-height:1.6;margin:6px 0}
   .intro code{font-size:12px}
+  .modal-mask{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:1000}
+  .modal-mask.show{display:flex}
+  .modal{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;width:560px;max-width:94vw;max-height:82vh;overflow:auto;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+  .modal textarea{width:100%;min-height:46px;resize:vertical}
+  .reason-edit-row{display:flex;gap:8px;align-items:flex-start;margin-top:8px}
 </style>
 </head>
 <body>
@@ -172,6 +177,21 @@ api.GetProperty("HasPeakSentinel").GetValue(null);          // 是否检测到 P
   </div>
 
 </main>
+
+<div class="modal-mask" id="reasonModal">
+  <div class="modal">
+    <div class="row"><b id="reasonModalTitle">编辑理由</b><button class="right" onclick="closeReasonEditor()">关闭</button></div>
+    <div class="mut" id="reasonModalSub" style="margin-top:6px"></div>
+    <div id="reasonEditorRows"></div>
+    <div class="row" style="margin-top:10px">
+      <button onclick="addEditReasonRow()">+ 添加一条理由</button>
+      <span class="right row">
+        <button class="primary" onclick="saveEntryReasons()">保存</button>
+        <button onclick="closeReasonEditor()">取消</button>
+      </span>
+    </div>
+  </div>
+</div>
 
 <script>
 // ===== 多语言：自动识别浏览器语言，可手动切换 =====
@@ -664,7 +684,7 @@ function mergeEntry(id, name, reason, source){
   if(!e.history) e.history = [];
   if(!e.platform || e.platform==="unknown") e.platform = plat;
   if(name && !e.name) e.name = name;
-  if(reason) e.reasons.push(reason + (source?("（来自 "+source+")"):""));
+  if(reason) e.reasons.push(reason + (source?("（来自 "+source+"）"):""));
   e.reason = e.reasons.join("；");
   e.history.push({t: new Date().toISOString(), by: githubUser||steamId||"admin", act:"add", note: reason});
 }
@@ -701,6 +721,82 @@ function removeEntryById(id){
   }
 }
 
+// ===== 管理员重新编辑封禁理由 =====
+let editingEntryId = null;
+let editingReasons = [];
+
+function openReasonEditor(i){
+  if(!isAuthed()){ alert("需要管理员权限"); return; }
+  const e = data.entries[i];
+  if(!e){ alert("条目不存在，请刷新页面"); return; }
+  editingEntryId = e.id;
+  const cur = (e.reasons && e.reasons.length) ? e.reasons : (e.reason ? [e.reason] : []);
+  editingReasons = cur.slice();
+  if(!editingReasons.length) editingReasons = [""];
+  document.getElementById("reasonModalTitle").textContent = "编辑理由 · " + (e.name || e.id);
+  document.getElementById("reasonModalSub").textContent = "ID: " + e.id + "（每行一条理由，可单独修改、删除或新增；保存后立即生效）";
+  renderReasonEditorRows();
+  document.getElementById("reasonModal").classList.add("show");
+}
+
+function renderReasonEditorRows(){
+  const box = document.getElementById("reasonEditorRows");
+  box.innerHTML = "";
+  editingReasons.forEach((r, idx)=>{
+    const row = document.createElement("div");
+    row.className = "reason-edit-row";
+    const ta = document.createElement("textarea");
+    ta.value = r;
+    ta.style.flex = "1";
+    ta.oninput = ()=>{ editingReasons[idx] = ta.value; };
+    const del = document.createElement("button");
+    del.className = "danger";
+    del.textContent = "删除";
+    del.title = "删除这一条理由";
+    del.onclick = ()=>{
+      editingReasons.splice(idx, 1);
+      if(!editingReasons.length) editingReasons.push("");
+      renderReasonEditorRows();
+    };
+    row.appendChild(ta);
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+
+function addEditReasonRow(){
+  editingReasons.push("");
+  renderReasonEditorRows();
+}
+
+function closeReasonEditor(){
+  editingEntryId = null;
+  editingReasons = [];
+  document.getElementById("reasonModal").classList.remove("show");
+}
+
+function saveEntryReasons(){
+  if(!isAuthed()){ alert("需要管理员权限"); return; }
+  const e = data.entries.find(x=>x.id===editingEntryId);
+  if(!e){ closeReasonEditor(); return; }
+  const next = editingReasons.map(s=>(s||"").trim()).filter(s=>s.length>0);
+  if(!next.length){ alert("至少保留一条理由"); return; }
+  const oldList = (e.reasons && e.reasons.length) ? e.reasons.slice() : (e.reason ? [e.reason] : []);
+  if(next.join("\n") === oldList.join("\n")){ closeReasonEditor(); return; }
+  const oldText = oldList.join("；");
+  const newText = next.join("；");
+  e.reasons = next;
+  e.reason = newText;
+  e.history = e.history || [];
+  e.history.push({t:new Date().toISOString(), by:githubUser||steamId||"admin", act:"edit-reason", note:"理由编辑：" + oldText + " → " + newText});
+  closeReasonEditor();
+  saveData();
+}
+
+document.getElementById("reasonModal").addEventListener("click", ev=>{
+  if(ev.target && ev.target.id === "reasonModal") closeReasonEditor();
+});
+
 function render(){
   const eb = document.getElementById("entriesBody");
   eb.innerHTML = "";
@@ -715,6 +811,7 @@ function render(){
       <td>${esc(e.added||"")}</td>
       <td>${'<span class="tag bad">已封禁</span>'}</td>
       <td class="opcol" style="display:none">
+        <button onclick="openReasonEditor(${i})">编辑理由</button>
         <button onclick="pardon(${i})">限时赦免</button>
         <button class="danger" onclick="delEntry(${i})">删除</button>
         <details><summary>历史</summary>${(e.history||[]).map(h=>`<div class="mut">${esc(h.t)} · ${esc(h.by)} · ${esc(h.act)} · ${esc(h.note||"")}</div>`).join("")}</details>
