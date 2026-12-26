@@ -172,9 +172,9 @@ api.GetProperty("HasPeakSentinel").GetValue(null);          // 是否检测到 P
 
   <div class="card" id="autoSettingsCard" style="display:none">
     <div class="row"><b>⚙️ 自动采纳与邮件通知</b><span class="mut right" id="autoRunState"></span></div>
-    <div class="mut" style="margin-top:6px">仅管理员可见。仅自动采纳举报理由中包含「炸」「杀」或「强制结束」关键词的投稿（不会自动解除封禁）。管理员页面每 60 秒检查一次待处理举报，另有后台定时程序执行自动采纳。</div>
+    <div class="mut" style="margin-top:6px">仅管理员可见。仅自动采纳举报理由中包含「炸」「杀」或「强制」关键词的投稿（不会自动解除封禁）。管理员页面每 60 秒检查一次待处理举报，另有后台定时程序执行自动采纳。</div>
     <div class="setting-row">
-      <label><input type="checkbox" id="setAutoReports" onchange="toggleAutoSetting('autoApproveReports', this.checked)"> 自动采纳含「炸」「杀」或「强制结束」关键词的举报投稿（直接加入封禁名单）</label>
+      <label><input type="checkbox" id="setAutoReports" onchange="toggleAutoSetting('autoApproveReports', this.checked)"> 自动采纳含「炸」「杀」或「强制」关键词的举报投稿（直接加入封禁名单）</label>
     </div>
     <div class="mut" style="margin-top:6px">⚠ 自动采纳会跳过人工审核；举报页面是公开的，请仅在信任来源时开启。</div>
     <div class="row" style="margin-top:10px">
@@ -290,7 +290,7 @@ const NOTIFY_EMAIL = "2531243858@qq.com";
 const NOTIFY_ENDPOINT = "https://formsubmit.co/ajax/" + NOTIFY_EMAIL;
 const ADMIN_SETTINGS_KEY = "__settings__";
 const AUTO_APPROVE_INTERVAL_MS = 60000;
-const AUTO_APPROVE_KEYWORDS = ["炸", "杀", "强制结束"];
+const AUTO_APPROVE_KEYWORDS = ["炸", "杀", "强制"];
 function hasAutoApproveKeyword(text){
   const s = String(text || "");
   return AUTO_APPROVE_KEYWORDS.some(k => s.includes(k));
@@ -539,14 +539,14 @@ function renderAutoSettings(){
   const state = document.getElementById("autoRunState");
   if(state){
     if(autoRunText) state.textContent = autoRunText;
-    else state.textContent = st.autoApproveReports ? "自动采纳：已开启（仅限「炸」「杀」「强制结束」关键词）" : "自动采纳：已关闭";
+    else state.textContent = st.autoApproveReports ? "自动采纳：已开启（仅限「炸」「杀」「强制」关键词）" : "自动采纳：已关闭";
   }
 }
 
 async function toggleAutoSetting(key, val){
   if(!isAuthed()){ alert("需要管理员权限"); renderAutoSettings(); return; }
   if(key !== "autoApproveReports") return;
-  if(val && !confirm("开启「自动采纳举报投稿」后，仅理由中包含「炸」「杀」或「强制结束」关键词的举报会直接加入封禁名单，跳过人工审核。确定开启？")){ renderAutoSettings(); return; }
+  if(val && !confirm("开启「自动采纳举报投稿」后，仅理由中包含「炸」「杀」或「强制」关键词的举报会直接加入封禁名单，跳过人工审核。确定开启？")){ renderAutoSettings(); return; }
   const cur = { autoApproveReports: !!val };
   if(!data.adminNames || typeof data.adminNames !== "object") data.adminNames = {};
   data.adminNames[ADMIN_SETTINGS_KEY] = {
@@ -613,7 +613,7 @@ async function runAutoAdopt(){
       if(!it || (it.status || "pending") !== "pending") return;
       if(it.kind !== "submit") return;
       const reason = String(it["理由"] || "").trim();
-      // 仅自动采纳包含「炸」「杀」或「强制结束」关键词的举报；申诉不自动处理
+      // 仅自动采纳包含「炸」「杀」或「强制」关键词的举报；申诉不自动处理
       if(!hasAutoApproveKeyword(reason)) return;
       const id = String(it["被举报人SteamID64"] || "").trim();
       if(!isValidPlayerId(id)) return;
@@ -627,7 +627,7 @@ async function runAutoAdopt(){
       touched = true; changedBlack = true; nReport++;
     });
     if(!touched){
-      autoRunText = "最近检查 " + new Date().toLocaleTimeString() + "：无命中「炸/杀/强制结束」的待处理举报";
+      autoRunText = "最近检查 " + new Date().toLocaleTimeString() + "：无命中「炸/杀/强制」的待处理举报";
       renderAutoSettings();
       return false;
     }
